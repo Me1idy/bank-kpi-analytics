@@ -1,0 +1,33 @@
+{
+  "points": {
+    "sms": 3,
+    "credit_card": 5,
+    "savings_account": 10,
+    "card_safe": 0,
+    "consumer_loan": 0,
+    "insurance": 0
+  },
+  "product_keywords": {
+    "sms": ["смс", "sms"],
+    "credit_card": ["кредитная карта", "кредитные карты", "кс"],
+    "savings_account": ["накопительный счет", "накопительные счета", "нс"],
+    "card_safe": ["карточный сейф", "картсейф"],
+    "consumer_loan": ["потреб кредит", "потребительский кредит"],
+    "insurance": ["страховк", "страхование"]
+  },
+  "plan_workdays": 64,
+  "plan_months": ["Октябрь", "Ноябрь", "Декабрь"],
+  "plan_month_numbers": {"Октябрь": 10, "Ноябрь": 11, "Декабрь": 12},
+  "plan_days_by_month": {"Октябрь": 22, "Ноябрь": 20, "Декабрь": 22},
+  "weekly_workdays": 5,
+  "plan_columns": {
+    "header_row_zero_based": 8,
+    "employee_column_zero_based": 0,
+    "total_points_column_zero_based": 3
+  },
+  "plan_days_row_zero_based": 0,
+  "quarter_workdays_column_zero_based": 1,
+  "quarter_start": "2026-10-01",
+  "quarter_end": "2026-12-31",
+  "threshold_percent": 100
+}

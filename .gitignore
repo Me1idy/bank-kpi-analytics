@@ -1,0 +1,12 @@
+.build-venv/
+.venv/
+wheelhouse/
+build/
+dist/
+__pycache__/
+*.spec
+*.xlsx
+*.xlsm
+*.xls
+*.xlsb
+*.docx
