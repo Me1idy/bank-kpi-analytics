@@ -26,7 +26,11 @@ sys.argv = ["streamlit", "run", str(app), "--server.address=127.0.0.1",
             "--server.headless=true", "--server.enableCORS=true",
             "--server.enableXsrfProtection=true", "--server.fileWatcherType=none",
             "--server.maxUploadSize=200",
-            "--browser.gatherUsageStats=false"]
+            "--browser.gatherUsageStats=false",
+            # Дублирует .streamlit/config.toml: в собранный exe он не попадает.
+            "--client.toolbarMode=minimal", "--theme.base=light",
+            "--theme.primaryColor=#2a6fc4", "--theme.textColor=#16263a",
+            "--theme.backgroundColor=#ffffff", "--theme.secondaryBackgroundColor=#edf3f9"]
 
 def open_local_ui():
     deadline = time.monotonic() + 60

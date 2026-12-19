@@ -7,6 +7,14 @@
     "consumer_loan": 0,
     "insurance": 0
   },
+  "product_names": {
+    "sms": "SMS-подтверждение",
+    "credit_card": "Кредитная карта",
+    "savings_account": "Накопительный счёт",
+    "card_safe": "Карточный сейф",
+    "consumer_loan": "Потребительский кредит",
+    "insurance": "Страховка"
+  },
   "product_keywords": {
     "sms": ["смс", "sms"],
     "credit_card": ["кредитная карта", "кредитные карты", "кс"],
