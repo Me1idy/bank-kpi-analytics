@@ -1,0 +1,2 @@
+# Батники Windows с переводами строк CRLF, иначе cmd может не найти метки goto
+*.bat text eol=crlf

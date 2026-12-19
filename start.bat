@@ -1,19 +1,25 @@
 @echo off
 cd /d "%~dp0"
-if exist .venv\Scripts\python.exe goto check_packages
+
+rem A working .venv with Python 3.10+ is reused; packages are checked below.
+.venv\Scripts\python.exe -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
+if not errorlevel 1 goto check_packages
+
+rem First start, or .venv copied from another computer: find Python 3.10+
+rem (the py launcher first, then python from PATH).
+set "PY="
+py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul && set "PY=py -3"
+if not defined PY python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul && set "PY=python"
+if not defined PY goto python_missing
 echo First start: creating Python environment...
-where py >nul 2>nul
-if not errorlevel 1 (
-    py -3 -m venv .venv || goto failed
-) else (
-    where python >nul 2>nul || goto python_missing
-    python --version >nul 2>nul || goto python_missing
-    python -m venv .venv || goto failed
-)
+if exist .venv rmdir /s /q .venv
+%PY% -m venv .venv || goto failed
+
 :check_packages
+rem Also repairs an install interrupted on the first start.
 .venv\Scripts\python.exe -c "import streamlit, pandas, openpyxl, altair" >nul 2>nul
 if errorlevel 1 (
-    echo Installing packages, this takes a few minutes...
+    echo Installing packages, this takes a few minutes and needs internet...
     .venv\Scripts\python.exe -m pip install -r requirements.txt || goto failed
 )
 :run
@@ -22,7 +28,8 @@ echo Keep this window open while you use the app. Close it to stop.
 if errorlevel 1 goto failed
 exit /b 0
 :python_missing
-echo Python 3 is required. Install it from https://www.python.org/downloads/ and try again.
+echo Python 3.10 or newer was not found.
+echo Install it from https://www.python.org/downloads/ ^(tick "Add python.exe to PATH"^) and run start.bat again.
 pause
 exit /b 1
 :failed

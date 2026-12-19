@@ -37,5 +37,7 @@
   "quarter_workdays_column_zero_based": 1,
   "quarter_start": "2026-10-01",
   "quarter_end": "2026-12-31",
-  "threshold_percent": 100
+  "threshold_percent": 100,
+  "min_plan_points": 1,
+  "holidays": ["2026-11-04", "2026-12-31"]
 }

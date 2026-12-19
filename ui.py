@@ -89,15 +89,15 @@ CSS = "<style>\n" + _FONT_FACES + """
 /* Загрузка файлов на тёмном фоне */
 [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] { background: rgba(255, 255, 255, .03);
   border: 1px dashed #3A4356; border-radius: 8px; }
-[data-testid="stFileUploaderDropzoneInstructions"] { display: none; }
-[data-testid="stFileUploaderDropzone"] > span button,
-[data-testid="stFileUploaderDropzone"] > button { font-size: 0; background: var(--accent); border: 0; border-radius: 6px; width: 100%; }
-[data-testid="stFileUploaderDropzone"] > span button:hover,
-[data-testid="stFileUploaderDropzone"] > button:hover { background: var(--accent-hover); }
-[data-testid="stFileUploaderDropzone"] > span button > *,
-[data-testid="stFileUploaderDropzone"] > button > * { display: none; }
-[data-testid="stFileUploaderDropzone"] > span button::after,
-[data-testid="stFileUploaderDropzone"] > button::after { content: "Выбрать файлы .xlsx"; font-size: 13px; font-weight: 600; color: #fff; }
+[data-testid="stSidebar"] [data-testid="stFileUploaderDropzoneInstructions"] { color: #7D8494; }
+/* Обычная кнопка Streamlit, только цвета: текст и иконку не прячем, иначе в части браузеров
+   (например, Яндекс Браузере) кнопка перестаёт нажиматься. */
+[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button {
+  background: var(--accent); border-color: var(--accent); color: #fff; }
+[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button:hover,
+[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button:focus-visible {
+  background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button p { color: #fff; }
 [data-testid="stSidebar"] [data-testid="stFileChip"] { background: rgba(255, 255, 255, .04); }
 [data-testid="stSidebar"] [data-testid="stFileChip"] > div:first-child { background: rgba(255, 255, 255, .08); color: #9AA1AE; }
 [data-testid="stSidebar"] [data-testid="stFileChip"] :is(small, span) { color: #7D8494; }
@@ -327,7 +327,8 @@ def share_list(items: list[tuple[str, str, float, int]], total: float) -> str:
 
 
 def hero(completion: float | None, threshold: float, fact: float, plan_now: float | None,
-         plan_period: float | None, facts: list[tuple[str, str]]) -> str:
+         plan_period: float | None, facts: list[tuple[str, str]],
+         no_plan: str = "Сотрудника нет в книге плана: процент выполнения не считается.") -> str:
     """Большая цифра выполнения, статус и полоса: факт от плана периода, риска — план на сегодня."""
     css = tone(completion, threshold)
     big = percent(completion) if completion is not None else "–"
@@ -341,7 +342,7 @@ def hero(completion: float | None, threshold: float, fact: float, plan_now: floa
                f'<span style="left:{min(max(mark, 8), 92):.2f}%">сегодня {num(plan_now or 0)}</span></div>'
                f'<div class="r-scale"><span>0</span><span>план периода {num(plan_period)}</span></div>')
     else:
-        bar = note("Сотрудника нет в книге плана: процент выполнения не считается.")
+        bar = note(no_plan)
     rest = "".join(f"<dl><dt>{esc(k)}</dt><dd>{v}</dd></dl>" for k, v in facts)
     return f'<section class="r-card"><div class="r-hero">{left}<div>{bar}</div></div><div class="r-facts">{rest}</div></section>'
 
