@@ -11,12 +11,13 @@ import pandas as pd
 import streamlit as st
 
 from analytics import compare_plan, identify_product, parse_plan_workbook, parse_sales_workbook
+from report_store import default_db_path, list_reports, load_report, save_report
 import ui
 
 SALES_COLUMNS = ["Сотрудник исходный", "Сотрудник", "Сотрудник ключ", "Дата", "Продукт", "Баллы KPI", "Файл источника"]
 ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV"}
 WEEK = "Неделя"
-PAGES = ["Команда", "Сотрудник", "Расшифровка баллов", "Проверка файлов"]
+PAGES = ["Команда", "Сотрудник", "Расшифровка баллов", "Проверка файлов", "Архив отчётов"]
 
 
 def app_dir() -> Path:
@@ -108,79 +109,148 @@ def products_of(part: pd.DataFrame) -> list[tuple[str, float, int]]:
     return [(key, float(row["sum"]), int(row["size"])) for key, row in grouped.iterrows()]
 
 
+def open_saved_report(report_id: int) -> None:
+    st.session_state["report_source_id"] = int(report_id)
+    st.session_state["page"] = "Команда"
+
+
 st.set_page_config(page_title="KPI продаж", layout="wide", initial_sidebar_state="expanded")
 st.markdown(ui.CSS, unsafe_allow_html=True)
 
 try:
-    cfg = load_config()
-    quarter_start = date.fromisoformat(cfg.get("quarter_start", f"{date.today().year}-01-01"))
-    quarter_end = date.fromisoformat(cfg.get("quarter_end", date.today().isoformat()))
-    threshold = float(cfg.get("threshold_percent", 100))
-except Exception:
-    st.error("Не удалось прочитать config.json рядом с программой. Проверьте файл настроек.")
+    base_config = load_config()
+    all_reports = list_reports(default_db_path())
+except Exception as exc:
+    st.error(f"Не удалось прочитать настройки или локальный архив отчётов ({type(exc).__name__}).")
     st.stop()
 
-today = date.today()
-quarter_name = f"{ROMAN[(quarter_start.month - 1) // 3 + 1]} квартал {quarter_start.year}"
-
-# ---------------------------------------------------------------- Боковая панель
-# Порядок на экране: название, разделы, файлы, фильтры, примечание. Разделы и фильтры
-# заполняются после разбора файлов, поэтому под них заранее оставлены места.
+report_map = {int(item["id"]): item for item in all_reports}
+report_options: list[int | None] = [None, *report_map]
 with st.sidebar:
-    st.html(ui.brand("KPI продаж", quarter_name))
+    # Config/date headers use the selected saved snapshot when a historical report is open.
+    st.html(ui.brand("KPI продаж", "Архив отчетов" if all_reports else "Отчёты на этом компьютере"))
+    source_id = st.selectbox(
+        "Источник данных", report_options,
+        format_func=lambda value: "Новые Excel-файлы" if value is None else
+        f"{report_map[value]['saved_at'][:10]} · {report_map[value]['title']}",
+        key="report_source_id",
+    )
+    if source_id is None:
+        st.html(ui.side_label("Файлы"))
+        uploads = st.file_uploader(
+            "Выгрузки по продуктам и квартальный план", type=["xlsx"], accept_multiple_files=True,
+            help="Выделите Excel-книги сразу. Продукт определяется по имени файла, план — по содержимому.")
+    else:
+        uploads = None
+        st.caption("Открыт сохранённый снимок. Исходные Excel-книги не требуются.")
     nav_slot = st.container()
-    st.html(ui.side_label("Файлы"))
-    # Книги живут только в памяти процесса: на диск не пишутся и не кэшируются.
-    uploads = st.file_uploader(
-        "Выгрузки по продуктам и квартальный план", type=["xlsx"], accept_multiple_files=True,
-        help="Выделите все книги сразу. Продукт определяется по имени файла, план — по содержимому.")
     filter_slot = st.container()
-    st.html(ui.side_foot("Данные обрабатываются локально: файлы не покидают этот компьютер, "
-                         "данные клиентов и номера договоров в отчёт не попадают."))
+    st.html(ui.side_foot("Отчёты хранятся локально. Исходные Excel-книги и данные клиентов в архив не сохраняются."))
 
-frames: list[pd.DataFrame] = []
-file_rows: list[dict] = []
-issues: list[tuple[str, str]] = []
-seen: set[bytes] = set()
-plan_file = None
+saved_snapshot = None
+if source_id is not None:
+    try:
+        saved_snapshot = load_report(int(source_id), default_db_path())
+        cfg = saved_snapshot["metadata"].get("config", base_config)
+        today = date.fromisoformat(saved_snapshot["metadata"].get("as_of", date.today().isoformat()))
+        sales = saved_snapshot["sales"]
+        plan = saved_snapshot["plan"]
+        plan_calendar = saved_snapshot["metadata"].get("plan_calendar", {})
+        quarter_days = float(saved_snapshot["metadata"].get("quarter_days", cfg.get("plan_workdays", 64)))
+        issues = [tuple(item) for item in saved_snapshot["metadata"].get("issues", [])]
+        file_rows = []
+        for item in saved_snapshot["metadata"].get("files", []):
+            frame = sales[sales["Файл источника"] == item["name"]].copy()
+            file_rows.append({"name": item["name"], "product": item.get("product"), "frame": frame})
+        plan_file_name = saved_snapshot["metadata"].get("plan_file_name")
+    except Exception as exc:
+        st.error(f"Не удалось открыть сохранённый отчёт ({type(exc).__name__}).")
+        st.stop()
+else:
+    cfg = base_config
+    today = date.today()
+    frames: list[pd.DataFrame] = []
+    file_rows: list[dict] = []
+    issues: list[tuple[str, str]] = []
+    seen: set[bytes] = set()
+    plan_file = None
+    plan_file_name = None
 
-for upload in uploads or []:
-    content = upload.getvalue()
-    if content in seen:
-        issues.append((upload.name, "Этот файл уже загружен, повтор не учитывается."))
-        continue
-    seen.add(content)
-    product = identify_product(upload.name, cfg)
-    # План лежит в том же списке, что и выгрузки: узнаём его по содержимому книги.
-    if product is None and not parse_plan_workbook(content, cfg)[0].empty:
-        if plan_file is None:
-            plan_file = upload
-        else:
-            issues.append((upload.name, f"Загружено несколько планов, используется «{plan_file.name}»."))
-        continue
-    frame, found = parse_sales_workbook(upload.name, content, cfg)
-    for text in found:
-        message = text.removeprefix(upload.name).lstrip(" /:")
-        issues.append((upload.name, message[:1].upper() + message[1:]))
-    if not frame.empty:
-        frames.append(frame)
-    file_rows.append({"name": upload.name, "product": product, "frame": frame})
+    for upload in uploads or []:
+        content = upload.getvalue()
+        if content in seen:
+            issues.append((upload.name, "Этот файл уже загружен, повтор не учитывается."))
+            continue
+        seen.add(content)
+        product = identify_product(upload.name, cfg)
+        # План лежит в том же списке, что и выгрузки: узнаём его по содержимому книги.
+        if product is None and not parse_plan_workbook(content, cfg)[0].empty:
+            if plan_file is None:
+                plan_file = upload
+            else:
+                issues.append((upload.name, f"Загружено несколько планов, используется «{plan_file.name}»."))
+            continue
+        frame, found = parse_sales_workbook(upload.name, content, cfg)
+        for text in found:
+            message = text.removeprefix(upload.name).lstrip(" /:")
+            issues.append((upload.name, message[:1].upper() + message[1:]))
+        if not frame.empty:
+            frames.append(frame)
+        file_rows.append({"name": upload.name, "product": product, "frame": frame})
 
-sales = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=SALES_COLUMNS)
+    sales = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=SALES_COLUMNS)
+    plan = pd.DataFrame()
+    plan_calendar: dict = {}
+    if plan_file:
+        plan_file_name = plan_file.name
+        plan, plan_issues, plan_calendar = parse_plan_workbook(plan_file.getvalue(), cfg)
+        issues.extend((plan_file.name, text.removeprefix("План: ")) for text in plan_issues)
 
-plan = pd.DataFrame()
-plan_calendar: dict = {}
-if plan_file:
-    plan, plan_issues, plan_calendar = parse_plan_workbook(plan_file.getvalue(), cfg)
-    issues.extend((plan_file.name, text.removeprefix("План: ")) for text in plan_issues)
+    quarter_days = float(plan_calendar.get("quarter_days") or cfg.get("plan_workdays", 64))
 
-quarter_days = float(plan_calendar.get("quarter_days") or cfg.get("plan_workdays", 64))
+try:
+    quarter_start = date.fromisoformat(cfg.get("quarter_start", f"{today.year}-01-01"))
+    quarter_end = date.fromisoformat(cfg.get("quarter_end", today.isoformat()))
+    threshold = float(cfg.get("threshold_percent", 100))
+except Exception:
+    st.error("Не удалось прочитать даты или порог в config.json сохранённого отчёта.")
+    st.stop()
+
+quarter_name = f"{ROMAN[(quarter_start.month - 1) // 3 + 1]} квартал {quarter_start.year}"
 
 
 def issues_table() -> str:
     if not issues:
         return ui.note("Замечаний к файлам нет.")
     return ui.table([("Файл", "name"), ("Замечание", "")], [[ui.esc(n), ui.esc(t)] for n, t in issues], dense=True)
+
+
+def render_archive() -> None:
+    st.html(ui.page("Локальная история", "Архив отчётов",
+                    "Снимки обработанных данных на этом компьютере"))
+    st.caption(f"База архива: {default_db_path()}")
+    if not all_reports:
+        st.info("Сохранённых отчётов пока нет. Загрузите обезличенные Excel-файлы, откройте раздел «Команда» и сохраните отчёт.")
+        return
+    st.write("Отчёты сохраняются отдельно от исходных Excel-книг. Они останутся доступны после перезапуска приложения.")
+    for item in all_reports:
+        label = f"{item['saved_at'][:10]} · {item['title']}"
+        with st.expander(label):
+            st.write(f"Период: {item['period']} ({item['period_start']} — {item['period_end']})")
+            st.write(f"Продаж: {item['sales_count']} · сотрудников: {item['employee_count']} · файлов: {item['file_count']}")
+            st.button(
+                "Открыть отчёт",
+                key=f"open_report_{item['id']}",
+                on_click=open_saved_report,
+                args=(item["id"],),
+            )
+
+
+# Раздел навигации доступен и без загруженных файлов, чтобы можно было открыть архив.
+page_name = nav_slot.radio("Раздел", PAGES, key="page", label_visibility="collapsed")
+if page_name == "Архив отчётов" and sales.empty:
+    render_archive()
+    st.stop()
 
 
 # ---------------------------------------------------------------- Пустой экран
@@ -207,8 +277,6 @@ if sales.empty:
     st.stop()
 
 # ---------------------------------------------------------------- Разделы и фильтры
-page_name = nav_slot.radio("Раздел", PAGES, key="page", label_visibility="collapsed")
-
 # Один сотрудник = один ключ: в выгрузках и плане ФИО записаны по-разному.
 people: dict[str, tuple[str, str]] = {}
 for key, original in zip(sales["Сотрудник ключ"], sales["Сотрудник исходный"]):
@@ -220,6 +288,11 @@ people_order = sorted(people, key=lambda key: people[key][0])
 
 month_names = cfg.get("plan_months", ["Октябрь", "Ноябрь", "Декабрь"])
 month_numbers = cfg.get("plan_month_numbers", {})
+period_options = [quarter_name, *month_names, WEEK]
+saved_metadata = saved_snapshot["metadata"] if saved_snapshot else {}
+saved_period = saved_metadata.get("period_choice", quarter_name)
+period_index = period_options.index(saved_period) if saved_period in period_options else 0
+source_suffix = str(source_id) if source_id is not None else "new"
 
 # Неделя открывается на последних продажах квартала, а не на пустом периоде.
 sale_days = sales["Дата"].dt.date
@@ -230,7 +303,7 @@ start_date, end_date, period_days = quarter_start, quarter_end, quarter_days
 period_kind = "Квартал"
 with filter_slot:
     st.html(ui.side_label("Фильтры"))
-    period_choice = st.selectbox("Период", [quarter_name, *month_names, WEEK], key="period")
+    period_choice = st.selectbox("Период", period_options, index=period_index, key=f"period_{source_suffix}")
     if period_choice in month_names:
         period_kind = "Месяц"
         if period_choice not in month_numbers:
@@ -244,7 +317,18 @@ with filter_slot:
     elif period_choice == WEEK:
         period_kind = WEEK
         monday = base_day - timedelta(days=base_day.weekday())
-        picked = st.date_input("Даты недели", value=(monday, monday + timedelta(days=6)), format="DD.MM.YYYY")
+        week_default = (monday, monday + timedelta(days=6))
+        if saved_snapshot and saved_period == WEEK:
+            try:
+                week_default = (
+                    date.fromisoformat(saved_metadata["start_date"]),
+                    date.fromisoformat(saved_metadata["end_date"]),
+                )
+            except (KeyError, TypeError, ValueError):
+                pass
+        picked = st.date_input(
+            "Даты недели", value=week_default, format="DD.MM.YYYY", key=f"week_{source_suffix}"
+        )
         picked = picked if isinstance(picked, (tuple, list)) else (picked,)
         if not picked:
             st.stop()
@@ -253,8 +337,11 @@ with filter_slot:
         if (end_date - start_date).days > 6:
             end_date = start_date + timedelta(days=6)
         period_days = workdays(start_date, end_date)
-    selected = st.multiselect("Сотрудники", people_order, placeholder="Все сотрудники",
-                              format_func=lambda key: people[key][0])
+    employee_defaults = [key for key in saved_metadata.get("selected_keys", []) if key in people_order]
+    selected = st.multiselect(
+        "Сотрудники", people_order, default=employee_defaults, placeholder="Все сотрудники",
+        format_func=lambda key: people[key][0], key=f"employees_{source_suffix}"
+    )
 selected_keys = set(selected or people_order)
 
 # ---------------------------------------------------------------- Расчёт за период
@@ -303,6 +390,40 @@ def issues_notice() -> None:
     if issues:
         st.html(ui.notice(f"{ui.plural(len(issues), 'замечание', 'замечания', 'замечаний')} к загруженным файлам — "
                           "см. раздел «Проверка файлов»."))
+
+
+if not saved_snapshot:
+    with st.expander("Сохранить текущий отчёт в архив"):
+        st.caption("Сохранится обработанная сводка и настройки расчёта. Исходные Excel-книги и клиентские поля не сохраняются.")
+        with st.form("save_report_form"):
+            report_title = st.text_input(
+                "Название отчёта", value=f"{period_title} · {period_label}", key="new_report_title"
+            )
+            save_clicked = st.form_submit_button("Сохранить отчёт")
+        if save_clicked:
+            report_metadata = {
+                "as_of": today.isoformat(),
+                "period_choice": period_choice,
+                "period_title": period_title,
+                "period_label": period_label,
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "period_days": float(period_days),
+                "selected_keys": sorted(selected_keys),
+                "quarter_start": quarter_start.isoformat(),
+                "quarter_end": quarter_end.isoformat(),
+                "quarter_days": float(quarter_days),
+                "plan_calendar": plan_calendar,
+                "config": cfg,
+                "issues": [[name, message] for name, message in issues],
+                "files": [{"name": item["name"], "product": item["product"]} for item in file_rows],
+                "plan_file_name": plan_file_name,
+            }
+            try:
+                saved_id = save_report(report_title, report_metadata, sales, plan, default_db_path())
+                st.success(f"Отчёт сохранён в локальный архив (№ {saved_id}).")
+            except Exception as exc:
+                st.error(f"Не удалось сохранить отчёт ({type(exc).__name__}).")
 
 
 # ---------------------------------------------------------------- Команда
@@ -461,10 +582,14 @@ elif page_name == "Расшифровка баллов":
             st.html(ui.notice(f"Норматив пока не утверждён, баллы не начисляются: {', '.join(zero)}. "
                               "Задать его можно в config.json."))
 
+# ---------------------------------------------------------------- Архив отчётов
+elif page_name == "Архив отчётов":
+    render_archive()
+
 # ---------------------------------------------------------------- Проверка файлов
 else:
     st.html(ui.page(eyebrow, "Проверка файлов",
-                    ui.plural(len(file_rows) + (1 if plan_file else 0), "файл", "файла", "файлов")))
+                    ui.plural(len(file_rows) + (1 if plan_file_name else 0), "файл", "файла", "файлов")))
     loaded: dict[str, int] = {}
     for item in file_rows:
         if item["product"]:

@@ -10,6 +10,7 @@ __pycache__/
 *.xls
 *.xlsb
 *.docx
+reports.sqlite3*
 
 # Придуманные выгрузки для показа интерфейса
 demo_data/
