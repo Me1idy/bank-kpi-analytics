@@ -327,7 +327,8 @@ def share_list(items: list[tuple[str, str, float, int]], total: float) -> str:
 
 
 def hero(completion: float | None, threshold: float, fact: float, plan_now: float | None,
-         plan_period: float | None, facts: list[tuple[str, str]]) -> str:
+         plan_period: float | None, facts: list[tuple[str, str]],
+         no_plan: str = "Сотрудника нет в книге плана: процент выполнения не считается.") -> str:
     """Большая цифра выполнения, статус и полоса: факт от плана периода, риска — план на сегодня."""
     css = tone(completion, threshold)
     big = percent(completion) if completion is not None else "–"
@@ -341,7 +342,7 @@ def hero(completion: float | None, threshold: float, fact: float, plan_now: floa
                f'<span style="left:{min(max(mark, 8), 92):.2f}%">сегодня {num(plan_now or 0)}</span></div>'
                f'<div class="r-scale"><span>0</span><span>план периода {num(plan_period)}</span></div>')
     else:
-        bar = note("Сотрудника нет в книге плана: процент выполнения не считается.")
+        bar = note(no_plan)
     rest = "".join(f"<dl><dt>{esc(k)}</dt><dd>{v}</dd></dl>" for k, v in facts)
     return f'<section class="r-card"><div class="r-hero">{left}<div>{bar}</div></div><div class="r-facts">{rest}</div></section>'
 
