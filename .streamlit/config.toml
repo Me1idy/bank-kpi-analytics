@@ -7,13 +7,28 @@ headless = true
 enableCORS = true
 enableXsrfProtection = true
 maxUploadSize = 200
+# Шрифты лежат в static/fonts и отдаются самим приложением: интернет не нужен.
+enableStaticServing = true
 
 [client]
 toolbarMode = "minimal"
 
+# Концепция «Документ»: тёплая бумага, тёмная боковая панель, изумрудный акцент.
+# Те же значения передаёт run.py: в собранный exe этот файл не попадает.
 [theme]
 base = "light"
-primaryColor = "#2a6fc4"
-textColor = "#16263a"
-backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#edf3f9"
+primaryColor = "#0F6B5C"
+textColor = "#1B2230"
+backgroundColor = "#F5F3EE"
+secondaryBackgroundColor = "#EFEBE3"
+borderColor = "#E4E0D8"
+baseRadius = "10px"
+font = "Manrope, 'Segoe UI', sans-serif"
+headingFont = "'PT Serif', Georgia, serif"
+
+[theme.sidebar]
+primaryColor = "#0F6B5C"
+backgroundColor = "#1B2230"
+secondaryBackgroundColor = "#252D3D"
+textColor = "#C9CED8"
+borderColor = "#343D4F"

@@ -26,11 +26,32 @@ sys.argv = ["streamlit", "run", str(app), "--server.address=127.0.0.1",
             "--server.headless=true", "--server.enableCORS=true",
             "--server.enableXsrfProtection=true", "--server.fileWatcherType=none",
             "--server.maxUploadSize=200",
+            # Шрифты из папки static рядом с app.py (в exe — внутри сборки).
+            "--server.enableStaticServing=true",
             "--browser.gatherUsageStats=false",
             # Дублирует .streamlit/config.toml: в собранный exe он не попадает.
             "--client.toolbarMode=minimal", "--theme.base=light",
-            "--theme.primaryColor=#2a6fc4", "--theme.textColor=#16263a",
-            "--theme.backgroundColor=#ffffff", "--theme.secondaryBackgroundColor=#edf3f9"]
+            "--theme.primaryColor=#0F6B5C", "--theme.textColor=#1B2230",
+            "--theme.backgroundColor=#F5F3EE", "--theme.secondaryBackgroundColor=#EFEBE3"]
+
+
+def streamlit_version() -> tuple[int, ...]:
+    from importlib.metadata import version
+    try:
+        return tuple(int(part) for part in version("streamlit").split(".")[:2])
+    except Exception:
+        return (0,)
+
+
+# Шрифты, рамки и тёмная боковая панель в теме есть только в новых версиях Streamlit;
+# в старых этих ключей нет, и запуск с ними упал бы. Там то же делает CSS из ui.py.
+if streamlit_version() >= (1, 46):
+    sys.argv += ["--theme.borderColor=#E4E0D8", "--theme.baseRadius=10px",
+                 "--theme.font=Manrope, 'Segoe UI', sans-serif",
+                 "--theme.headingFont='PT Serif', Georgia, serif",
+                 "--theme.sidebar.primaryColor=#0F6B5C", "--theme.sidebar.backgroundColor=#1B2230",
+                 "--theme.sidebar.secondaryBackgroundColor=#252D3D", "--theme.sidebar.textColor=#C9CED8",
+                 "--theme.sidebar.borderColor=#343D4F"]
 
 def open_local_ui():
     deadline = time.monotonic() + 60

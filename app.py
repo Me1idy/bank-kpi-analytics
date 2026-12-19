@@ -1,4 +1,4 @@
-"""Интерфейс отчёта по KPI. Разбор книг и расчёты — в analytics.py, вёрстка — в ui.py."""
+"""Интерфейс отчёта по KPI. Разбор книг и расчёты — в analytics.py, вёрстка и графики — в ui.py."""
 from __future__ import annotations
 
 import calendar
@@ -16,6 +16,7 @@ import ui
 SALES_COLUMNS = ["Сотрудник исходный", "Сотрудник", "Сотрудник ключ", "Дата", "Продукт", "Баллы KPI", "Файл источника"]
 ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV"}
 WEEK = "Неделя"
+PAGES = ["Команда", "Сотрудник", "Расшифровка баллов", "Проверка файлов"]
 
 
 def app_dir() -> Path:
@@ -46,7 +47,7 @@ def workdays(start: date, end: date) -> float:
     return min(float(cfg.get("weekly_workdays", 5)), float(len(pd.bdate_range(start, end))))
 
 
-def passed_share(start: date, end: date, today: date) -> float:
+def passed_share(start: date, end: date) -> float:
     """Доля рабочих дней периода, прошедших к концу сегодняшнего дня."""
     if today < start:
         return 0.0
@@ -60,65 +61,54 @@ def product_name(key: str) -> str:
     return cfg.get("product_names", {}).get(key, key)
 
 
-def product_cell(key: str) -> str:
-    return ui.esc(product_name(key))
-
-
 def norm_text(key: str) -> str:
     points = float(cfg.get("points", {}).get(key, 0))
-    return ui.num(points) if points else "0 <small>не утверждён</small>"
+    return ui.num(points) if points else '0 <small>не утверждён</small>'
 
 
 def person_cell(key: str) -> str:
     name, unit = people[key]
-    return ui.esc(name) + (f' <small class="tag">{ui.esc(unit)}</small>' if unit else "")
+    return ui.esc(name) + (f'<small class="tag">{ui.esc(unit)}</small>' if unit else "")
 
 
-def week_rows(sales_part: pd.DataFrame, quarter_plan: float | None, start: date, end: date) -> list[dict]:
-    """Раскладывает план и факт периода по календарным неделям."""
-    rows = []
-    monday = start - timedelta(days=start.weekday())
-    while monday <= end:
-        first, last = max(monday, start), min(monday + timedelta(days=6), end)
-        fact = sales_part.loc[sales_part["Дата"].dt.date.between(first, last), "Баллы KPI"].sum()
-        plan_value = quarter_plan * workdays(first, last) / quarter_days if quarter_plan is not None else None
-        rows.append({"label": short_range(first, last), "fact": float(fact), "plan": plan_value})
-        monday += timedelta(days=7)
+def show_chart(chart, stretch: bool = True) -> None:
+    """Графики без темы Streamlit: цвета и шрифты задаёт ui.py."""
+    try:
+        st.altair_chart(chart, width="stretch" if stretch else "content", theme=None)
+    except TypeError:  # Streamlit старше 1.45
+        st.altair_chart(chart, use_container_width=stretch, theme=None)
+
+
+def timeline_rows(part: pd.DataFrame, period_plan: float | None, start: date, end: date) -> list[dict]:
+    """Накопленный факт и план по неделям периода (для недели — по дням).
+
+    План периода раскладывается по рабочим дням; факт после сегодняшнего дня не рисуется.
+    """
+    if (end - start).days <= 6:
+        buckets = [(start + timedelta(days=i),) * 2 for i in range((end - start).days + 1)]
+    else:
+        buckets, monday = [], start - timedelta(days=start.weekday())
+        while monday <= end:
+            buckets.append((max(monday, start), min(monday + timedelta(days=6), end)))
+            monday += timedelta(days=7)
+    total_days = len(pd.bdate_range(start, end)) or 1
+    rows, fact, plan_sum = [], 0.0, 0.0
+    for first, last in buckets:
+        fact += float(part.loc[part["Дата"].dt.date.between(first, last), "Баллы KPI"].sum())
+        if period_plan is not None:
+            plan_sum += period_plan * len(pd.bdate_range(first, last)) / total_days
+        rows.append({"label": f"{last:%d.%m}", "fact": fact if first <= today else None,
+                     "plan": plan_sum if period_plan is not None else None})
     return rows
 
 
-def product_table(part: pd.DataFrame) -> str:
-    grouped = part.groupby("Продукт")["Баллы KPI"].agg(["size", "sum"]).sort_values(["sum", "size"], ascending=False)
-    top = float(grouped["sum"].max()) or 1.0
-    rows = [[product_cell(key), str(int(row["size"])), norm_text(key), ui.num(row["sum"]),
-             ui.track(float(row["sum"]) / top)] for key, row in grouped.iterrows()]
-    return ui.table(
-        [("Продукт", ""), ("Продаж", "n"), ("Баллов за продажу", "n"), ("Начислено", "n"), ("Доля от лидера", "wide")], rows,
-        ["Всего", str(len(part)), "", ui.num(part["Баллы KPI"].sum()), ""])
+def products_of(part: pd.DataFrame) -> list[tuple[str, float, int]]:
+    """(ключ продукта, баллы, продаж) в порядке убывания баллов."""
+    grouped = part.groupby("Продукт")["Баллы KPI"].agg(["sum", "size"]).sort_values(["sum", "size"], ascending=False)
+    return [(key, float(row["sum"]), int(row["size"])) for key, row in grouped.iterrows()]
 
 
-def kpi_cards(fact: float, sales_count: int, plan_now: float | None, plan_period: float | None,
-              completion: float | None, last_card: str,
-              no_plan: str = "загрузите книгу квартального плана") -> str:
-    """Факт, план на сегодня, выполнение и четвёртая карточка, которая зависит от экрана."""
-    cards = [ui.kpi("Факт", ui.num(fact), "баллов, " + ui.plural(sales_count, "продажа", "продажи", "продаж"))]
-    if plan_now is None:
-        cards += [ui.kpi("План на сегодня", "–", no_plan),
-                  ui.kpi("Выполнение", "–", "нет плана для сравнения")]
-    else:
-        cards.append(ui.kpi("План на сегодня", ui.num(plan_now),
-                            f"к {min(max(today, start_date), end_date):%d.%m}, из {ui.num(plan_period)} на весь период"))
-        if completion is None:
-            cards.append(ui.kpi("Выполнение", "–", "период ещё не начался"))
-        else:
-            css = ui.tone(completion, threshold)
-            cards.append(ui.kpi("Выполнение", ui.percent(completion),
-                                f"отклонение {ui.num(fact - plan_now, True)} баллов", css,
-                                ui.track(completion / 100, css)))
-    return ui.kpis(*cards, last_card)
-
-
-st.set_page_config(page_title="KPI сотрудников", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="KPI продаж", layout="wide", initial_sidebar_state="expanded")
 st.markdown(ui.CSS, unsafe_allow_html=True)
 
 try:
@@ -130,13 +120,23 @@ except Exception:
     st.error("Не удалось прочитать config.json рядом с программой. Проверьте файл настроек.")
     st.stop()
 
-# ---------------------------------------------------------------- Загрузка файлов
-# Книги живут только в памяти процесса: на диск не пишутся и не кэшируются.
+today = date.today()
+quarter_name = f"{ROMAN[(quarter_start.month - 1) // 3 + 1]} квартал {quarter_start.year}"
+
+# ---------------------------------------------------------------- Боковая панель
+# Порядок на экране: название, разделы, файлы, фильтры, примечание. Разделы и фильтры
+# заполняются после разбора файлов, поэтому под них заранее оставлены места.
 with st.sidebar:
-    st.header("Данные")
+    st.html(ui.brand("KPI продаж", quarter_name))
+    nav_slot = st.container()
+    st.html(ui.side_label("Файлы"))
+    # Книги живут только в памяти процесса: на диск не пишутся и не кэшируются.
     uploads = st.file_uploader(
-        "Выгрузки по продуктам и план", type=["xlsx"], accept_multiple_files=True,
+        "Выгрузки по продуктам и квартальный план", type=["xlsx"], accept_multiple_files=True,
         help="Выделите все книги сразу. Продукт определяется по имени файла, план — по содержимому.")
+    filter_slot = st.container()
+    st.html(ui.side_foot("Данные обрабатываются локально: файлы не покидают этот компьютер, "
+                         "данные клиентов и номера договоров в отчёт не попадают."))
 
 frames: list[pd.DataFrame] = []
 file_rows: list[dict] = []
@@ -176,57 +176,38 @@ if plan_file:
 
 quarter_days = float(plan_calendar.get("quarter_days") or cfg.get("plan_workdays", 64))
 
-with st.sidebar:
-    if uploads:
-        loaded: dict[str, int] = {}
-        for row in file_rows:
-            if row["product"]:
-                loaded[row["product"]] = loaded.get(row["product"], 0) + len(row["frame"])
-        items = "".join(
-            f"<li><span>{ui.esc(product_name(key))}</span>"
-            + (f"<span>{ui.plural(loaded[key], 'продажа', 'продажи', 'продаж')}</span>" if key in loaded
-               else '<span class="mute">не загружен</span>') + "</li>"
-            for key in cfg.get("points", {}))
-        items += "<li><span>План</span>" + (
-            f"<span>{ui.plural(len(plan), 'сотрудник', 'сотрудника', 'сотрудников')}</span>" if not plan.empty
-            else '<span class="mute">не загружен</span>') + "</li>"
-        st.html(f'<ul class="r-files">{items}</ul>')
-    st.html(ui.note("Файлы обрабатываются в памяти этого компьютера и никуда не отправляются. "
-                    "Данные клиентов и номера договоров в отчёт не попадают."))
 
-# ---------------------------------------------------------------- Шапка с фильтрами
-quarter_name = f"{ROMAN[(quarter_start.month - 1) // 3 + 1]} квартал {quarter_start.year}"
-page_title = ui.title("KPI сотрудников", f"{quarter_name}, "
-                      + ui.plural(int(quarter_days), "рабочий день", "рабочих дня", "рабочих дней"))
-topbar = st.container(key="topbar")
-
-
-def issues_html() -> str:
+def issues_table() -> str:
     if not issues:
         return ui.note("Замечаний к файлам нет.")
-    return ui.table([("Файл", "name"), ("Замечание", "")], [[ui.esc(n), ui.esc(t)] for n, t in issues])
+    return ui.table([("Файл", "name"), ("Замечание", "")], [[ui.esc(n), ui.esc(t)] for n, t in issues], dense=True)
 
 
+# ---------------------------------------------------------------- Пустой экран
 if sales.empty:
-    topbar.html(page_title)
+    st.html(ui.page(quarter_name, "Отчёт по KPI продаж"))
     if not plan.empty:
-        st.html(ui.warning(f"План прочитан: {ui.plural(len(plan), 'сотрудник', 'сотрудника', 'сотрудников')}. "
-                           "Теперь добавьте выгрузки по продуктам, чтобы появился отчёт."))
+        st.html(ui.notice(f"План прочитан: {ui.plural(len(plan), 'сотрудник', 'сотрудника', 'сотрудников')}. "
+                          "Теперь добавьте выгрузки по продуктам, чтобы появился отчёт."))
     if issues:
-        st.html(ui.panel(ui.heading("Продаж в загруженных файлах не найдено"), issues_html()))
-    st.html(ui.panel(
-        ui.heading("Загрузите файлы"),
+        st.html(ui.card(ui.heading("Продаж в загруженных файлах не найдено"), issues_table()))
+    st.html(ui.card(
+        ui.heading("С чего начать"),
         ui.note("Нажмите «Выбрать файлы .xlsx» на панели слева и выделите все книги сразу: выгрузки по продуктам "
                 "и квартальный план. Программа сама определит, где что. Недостающие файлы можно добавить позже."),
         '<div style="height:16px"></div>',
         ui.table(
             [("Продукт", ""), ("В имени файла должно быть", ""), ("Баллов за продажу", "n")],
-            [[product_cell(key),
+            [[ui.esc(product_name(key)),
               ui.esc(" или ".join(f"«{term}»" for term in cfg.get("product_keywords", {}).get(key, []))),
               norm_text(key)] for key in cfg.get("points", {})]),
+        '<div style="height:12px"></div>',
         ui.note("Имя книги с квартальным планом может быть любым. "
                 "Баллы и названия продуктов меняются в config.json рядом с программой.")))
     st.stop()
+
+# ---------------------------------------------------------------- Разделы и фильтры
+page_name = nav_slot.radio("Раздел", PAGES, key="page", label_visibility="collapsed")
 
 # Один сотрудник = один ключ: в выгрузках и плане ФИО записаны по-разному.
 people: dict[str, tuple[str, str]] = {}
@@ -239,52 +220,41 @@ people_order = sorted(people, key=lambda key: people[key][0])
 
 month_names = cfg.get("plan_months", ["Октябрь", "Ноябрь", "Декабрь"])
 month_numbers = cfg.get("plan_month_numbers", {})
-period_options = [quarter_name, *month_names, WEEK]
-# Поле с датами недели появляется только для недели: число колонок известно заранее из состояния фильтра.
-week_mode = st.session_state.get("period") == WEEK
-with topbar:
-    widths = [2, 1.2, 1.8, 2.4] if week_mode else [2.2, 1.6, 3.2]
-    columns = st.columns(widths, vertical_alignment="bottom")
-    columns[0].html(page_title)
-    period_choice = columns[1].selectbox("Период", period_options, key="period")
-    staff_col = columns[-1]
-
-start_date, end_date, period_days = quarter_start, quarter_end, quarter_days
-period_kind = "Квартал"
 
 # Неделя открывается на последних продажах квартала, а не на пустом периоде.
 sale_days = sales["Дата"].dt.date
 sale_days = sale_days[sale_days.between(quarter_start, quarter_end)]
-base_day = sale_days.max() if not sale_days.empty else min(max(date.today(), quarter_start), quarter_end)
+base_day = sale_days.max() if not sale_days.empty else min(max(today, quarter_start), quarter_end)
 
-if period_choice in month_names:
-    period_kind = "Месяц"
-    if period_choice not in month_numbers:
-        st.error("Для выбранного месяца укажите номер месяца в config.json.")
-        st.stop()
-    month = int(month_numbers[period_choice])
-    start_date = date(quarter_start.year, month, 1)
-    end_date = date(quarter_start.year, month, calendar.monthrange(quarter_start.year, month)[1])
-    period_days = float(plan_calendar.get("month_days", {}).get(
-        period_choice, cfg.get("plan_days_by_month", {}).get(period_choice, 0)))
-elif period_choice == WEEK:
-    period_kind = WEEK
-    monday = base_day - timedelta(days=base_day.weekday())
-    picked = columns[2].date_input("Даты недели", value=(monday, monday + timedelta(days=6)), format="DD.MM.YYYY")
-    picked = picked if isinstance(picked, (tuple, list)) else (picked,)
-    if not picked:
-        st.html(ui.note("Выберите даты недели."))
-        st.stop()
-    # Пока выбрана только первая дата, диапазон состоит из одного дня.
-    start_date, end_date = min(picked), max(picked)
-    if (end_date - start_date).days > 6:
-        end_date = start_date + timedelta(days=6)
-        st.html(ui.warning(f"Неделя не может быть длиннее семи дней. Показаны {short_range(start_date, end_date)}."))
-    period_days = workdays(start_date, end_date)
-
-selected = staff_col.multiselect(
-    "Сотрудники", people_order, placeholder="Все сотрудники",
-    format_func=lambda key: people[key][0])
+start_date, end_date, period_days = quarter_start, quarter_end, quarter_days
+period_kind = "Квартал"
+with filter_slot:
+    st.html(ui.side_label("Фильтры"))
+    period_choice = st.selectbox("Период", [quarter_name, *month_names, WEEK], key="period")
+    if period_choice in month_names:
+        period_kind = "Месяц"
+        if period_choice not in month_numbers:
+            st.error("Для выбранного месяца укажите номер месяца в config.json.")
+            st.stop()
+        month = int(month_numbers[period_choice])
+        start_date = date(quarter_start.year, month, 1)
+        end_date = date(quarter_start.year, month, calendar.monthrange(quarter_start.year, month)[1])
+        period_days = float(plan_calendar.get("month_days", {}).get(
+            period_choice, cfg.get("plan_days_by_month", {}).get(period_choice, 0)))
+    elif period_choice == WEEK:
+        period_kind = WEEK
+        monday = base_day - timedelta(days=base_day.weekday())
+        picked = st.date_input("Даты недели", value=(monday, monday + timedelta(days=6)), format="DD.MM.YYYY")
+        picked = picked if isinstance(picked, (tuple, list)) else (picked,)
+        if not picked:
+            st.stop()
+        # Пока выбрана только первая дата, диапазон состоит из одного дня.
+        start_date, end_date = min(picked), max(picked)
+        if (end_date - start_date).days > 6:
+            end_date = start_date + timedelta(days=6)
+        period_days = workdays(start_date, end_date)
+    selected = st.multiselect("Сотрудники", people_order, placeholder="Все сотрудники",
+                              format_func=lambda key: people[key][0])
 selected_keys = set(selected or people_order)
 
 # ---------------------------------------------------------------- Расчёт за период
@@ -292,8 +262,7 @@ staff_sales = sales[sales["Сотрудник ключ"].isin(selected_keys)]
 view = staff_sales[staff_sales["Дата"].dt.date.between(start_date, end_date)]
 
 # План на сегодня — часть плана периода по прошедшим рабочим дням. Считает тот же compare_plan.
-today = date.today()
-days_now = period_days * passed_share(start_date, end_date, today)
+days_now = period_days * passed_share(start_date, end_date)
 comparison = pd.DataFrame()
 period_targets: dict[str, float] = {}
 if not plan.empty:
@@ -317,153 +286,198 @@ planned = {row["key"] for row in people_rows}
 for key, group in view[~view["Сотрудник ключ"].isin(planned)].groupby("Сотрудник ключ"):
     people_rows.append({"key": key, "fact": float(group["Баллы KPI"].sum()), "plan": None, "sales": len(group),
                         "period_plan": None, "quarter": None, "completion": None, "delta": None})
+# Сначала отстающие; без плана — в конце.
+people_rows.sort(key=lambda r: (r["completion"] is None, r["completion"] or 0, people[r["key"]][0]))
 
 total_fact = float(view["Баллы KPI"].sum())
 total_plan = float(comparison["План периода баллы"].sum()) if has_plan else 0.0
 total_period_plan = sum(r["period_plan"] or 0.0 for r in people_rows)
 team_completion = total_fact / total_plan * 100 if total_plan > 0 else None
-period_label = quarter_name if period_kind == "Квартал" else f"{start_date:%d.%m.%Y} – {end_date:%d.%m.%Y}"
+period_label = f"{start_date:%d.%m} – {end_date:%d.%m.%Y}"
+period_title = quarter_name if period_kind == "Квартал" else period_choice if period_kind == "Месяц" else f"Неделя {short_range(start_date, end_date)}"
+eyebrow = f"{period_title} · {period_label} · данные на {min(max(today, start_date), end_date):%d.%m.%Y}"
+step_name = "по дням" if (end_date - start_date).days <= 6 else "по неделям"
 
-if issues:
-    st.html(ui.warning(f"{ui.plural(len(issues), 'замечание', 'замечания', 'замечаний')} к загруженным файлам. "
-                       "Подробности на вкладке «Проверка файлов»."))
 
-team_tab, person_tab, detail_tab, files_tab = st.tabs(["Команда", "Сотрудник", "Расшифровка баллов", "Проверка файлов"])
+def issues_notice() -> None:
+    if issues:
+        st.html(ui.notice(f"{ui.plural(len(issues), 'замечание', 'замечания', 'замечаний')} к загруженным файлам — "
+                          "см. раздел «Проверка файлов»."))
+
 
 # ---------------------------------------------------------------- Команда
-with team_tab:
+if page_name == "Команда":
+    st.html(ui.page(eyebrow, "Команда",
+                    f"{ui.plural(len(people_rows), 'сотрудник', 'сотрудника', 'сотрудников')} · "
+                    f"{ui.plural(len(view), 'продажа', 'продажи', 'продаж')}"))
+    issues_notice()
+
+    recent = view[view["Дата"].dt.date.between(today - timedelta(days=6), today)]["Баллы KPI"].sum()
     rated = [r for r in people_rows if r["completion"] is not None]
     behind = [r for r in rated if r["completion"] < threshold]
     near = [r for r in behind if ui.tone(r["completion"], threshold) == "near"]
-    if rated:
-        caption = (f"ниже {ui.num(threshold)}% плана на сегодня"
-                   + (f", из них {len(near)} близко к плану" if near else ""))
-        last_card = ui.kpi("Отстают от плана", f"{len(behind)} из {len(rated)}", caption,
-                           "bad" if behind else "ok")
-    else:
-        last_card = ui.kpi("Отстают от плана", "–", "нет плана для сравнения")
-    st.html(kpi_cards(total_fact, len(view), total_plan if has_plan else None, total_period_plan,
-                      team_completion, last_card))
-
-    staff_sheet = st.container(key="sheet_staff")
-    title_col, sort_col = staff_sheet.columns([3, 1], vertical_alignment="bottom")
-    title_col.html(ui.heading("Сотрудники", period_label))
-    sort_options = {"По начисленным баллам": lambda r: (-r["fact"], people[r["key"]][0]),
-                    "По фамилии": lambda r: people[r["key"]][0]}
+    cards = [ui.kpi("Факт", f"{ui.num(total_fact)}<small>баллов</small>",
+                    f"{ui.num(recent, True)} за последние 7 дней")]
     if has_plan:
-        sort_options = {
-            "Сначала отстающие": lambda r: (r["completion"] is None, r["completion"] or 0, people[r["key"]][0]),
-            "Сначала лучшие": lambda r: (r["completion"] is None, -(r["completion"] or 0), people[r["key"]][0]),
-            **sort_options}
-    order = sort_col.selectbox("Порядок", list(sort_options), label_visibility="collapsed")
-
-    if people_rows:
-        rows = []
-        for r in sorted(people_rows, key=sort_options[order]):
-            cells = [person_cell(r["key"])]
-            if has_plan:
-                cells += [
-                    ui.progress(r["completion"], threshold), ui.num(r["fact"]),
-                    ui.num(r["plan"]) if r["plan"] is not None else "–",
-                    ui.num(r["delta"], True) if r["delta"] is not None else "–",
-                    str(r["sales"]), ui.status(r["completion"], threshold)]
-            else:
-                cells += [ui.num(r["fact"]), str(r["sales"])]
-            rows.append(cells)
-        if has_plan:
-            columns = [("Сотрудник", "name"), ("Выполнение", "wide"), ("Факт", "n"), ("План на сегодня", "n"),
-                       ("Отклонение", "n"), ("Продаж", "n"), ("Статус", "st")]
-        else:
-            columns = [("Сотрудник", "name"), ("Факт", "n"), ("Продаж", "n")]
-        staff_sheet.html(ui.table(columns, rows))
-        if has_plan:
-            staff_sheet.html(ui.note(
-                f"Выполнение считается от плана на сегодня. Зелёный — от {ui.num(threshold)}%, "
-                f"янтарный — от {ui.num(ui.NEAR_PERCENT)}%, красный — ниже."))
+        css = ui.tone(team_completion, threshold)
+        cards += [
+            ui.kpi("План на сегодня", f"{ui.num(total_plan)}<small>баллов</small>",
+                   f"из {ui.num(total_period_plan)} на весь период"),
+            ui.kpi("Выполнение", ui.percent(team_completion) if team_completion is not None else "–",
+                   f'<span class="{css}">{ui.num(total_fact - total_plan, True)}</span> баллов к плану на сегодня', css),
+            ui.kpi("Отстают от плана", f"{len(behind)}<small>из {len(rated)}</small>",
+                   f"{len(near)} близко к плану, {len(rated) - len(behind)} выполнили",
+                   "bad" if len(behind) > len(rated) / 2 else "")]
     else:
-        staff_sheet.html(ui.note("За выбранный период продаж не найдено."))
-        if plan.empty:
-            staff_sheet.html(ui.note("Чтобы увидеть процент выполнения, добавьте к выгрузкам книгу квартального плана."))
+        cards += [ui.kpi("План на сегодня", "–", "загрузите книгу квартального плана"),
+                  ui.kpi("Выполнение", "–", "нет плана для сравнения"),
+                  ui.kpi("Отстают от плана", "–", "нет плана для сравнения")]
+    st.html(ui.kpis(*cards))
 
-    if period_kind != WEEK:
-        quarter_plan = float(comparison["План квартал баллы"].sum()) if has_plan else None
-        st.html(ui.panel(
-            ui.heading("По неделям", "баллы"),
-            ui.weeks_chart(week_rows(view, quarter_plan, start_date, end_date), threshold)))
+    left, right = st.columns([1.7, 1], gap="medium")
+    with left.container(key="card_staff"):
+        st.html(ui.heading("Выполнение плана по сотрудникам", "сначала отстающие")
+                + ui.legend(ui.STATUS_LEGEND if has_plan else []))
+        if people_rows:
+            show_chart(ui.staff_chart([{
+                "name": people[r["key"]][0], "fact": r["fact"], "plan": r["plan"] if r["completion"] is not None else None,
+                "tone": ui.tone(r["completion"], threshold),
+                "label": ui.percent(r["completion"]) if r["completion"] is not None else "нет плана"}
+                for r in people_rows]))
+        else:
+            st.html(ui.note("За выбранный период продаж не найдено."))
+    with right.container(key="card_products"):
+        st.html(ui.heading("Баллы по продуктам", period_title))
+        items = products_of(view)
+        scored = [(ui.PRODUCT_PALETTE[i % len(ui.PRODUCT_PALETTE)], product_name(k), p, n)
+                  for i, (k, p, n) in enumerate(x for x in items if x[1] > 0)]
+        if scored:
+            show_chart(ui.donut(scored, total_fact), stretch=False)
+            st.html(ui.share_list(scored, total_fact))
+        else:
+            st.html(ui.note("Баллов за период нет."))
+        unscored = [f"{product_name(k)} ({n})" for k, p, n in items if p == 0]
+        if unscored:
+            st.html(ui.note("Без утверждённого норматива, 0 баллов: " + ", ".join(unscored) + " продаж."))
 
-    if not view.empty:
-        st.html(ui.panel(ui.heading("По продуктам", period_label), product_table(view)))
+    with st.container(key="card_weeks"):
+        st.html(ui.heading(f"Накопленные баллы команды {step_name}", period_label)
+                + ui.legend([("line", ui.ACCENT, "Факт"), ("dash", ui.PLAN_LINE, "План")] if has_plan
+                            else [("line", ui.ACCENT, "Факт")]))
+        show_chart(ui.timeline_chart(timeline_rows(view, total_period_plan if has_plan else None, start_date, end_date)))
+
+    with st.container(key="card_table"):
+        st.html(ui.heading("Сотрудники", "сначала отстающие"))
+        rows = []
+        for r in people_rows:
+            rows.append([person_cell(r["key"]), ui.num(r["fact"]),
+                         ui.num(r["plan"]) if r["plan"] is not None else "–",
+                         f'<span class="{ui.tone(r["completion"], threshold)}">{ui.percent(r["completion"])}</span>'
+                         if r["completion"] is not None else "–",
+                         ui.num(r["delta"], True) if r["delta"] is not None else "–",
+                         str(r["sales"]), ui.status(r["completion"], threshold)])
+        st.html(ui.table([("Сотрудник", "name"), ("Факт", "n"), ("План на сегодня", "n"), ("Выполнение", "n"),
+                          ("Отклонение", "n"), ("Продаж", "n"), ("Статус", "")], rows))
 
 # ---------------------------------------------------------------- Сотрудник
-with person_tab:
+elif page_name == "Сотрудник":
     available = [key for key in people_order if key in selected_keys]
     with_sales = set(view["Сотрудник ключ"])
     default = next((i for i, key in enumerate(available) if key in with_sales), 0)
-    person_sheet = st.container(key="sheet_person")
-    pick_col, _ = person_sheet.columns([1, 2])
-    person = pick_col.selectbox("Сотрудник", available, index=default, format_func=lambda key: people[key][0])
+    header = st.empty()
+    pick, _ = st.columns([1, 2])
+    person = pick.selectbox("Сотрудник", available, index=default, format_func=lambda key: people[key][0])
+    name, unit = people[person]
+    header.html(ui.page(eyebrow, name, f"Подразделение {ui.esc(unit)}" if unit else ""))
+    issues_notice()
+
     mine = view[view["Сотрудник ключ"] == person]
     record = next((r for r in people_rows if r["key"] == person), None) or {
-        "fact": 0.0, "plan": None, "completion": None, "delta": None, "quarter": None, "period_plan": None}
-    unit = people[person][1]
-    person_sheet.html(ui.heading(people[person][0], (f"{unit}, " if unit else "") + period_label))
+        "fact": 0.0, "plan": None, "completion": None, "delta": None, "quarter": None, "period_plan": None, "sales": 0}
+    facts = [("Факт, баллов", ui.num(record["fact"])),
+             ("План на сегодня, баллов", ui.num(record["plan"]) if record["plan"] is not None else "–"),
+             ("Отклонение, баллов", ui.num(record["delta"], True) if record["delta"] is not None else "–"),
+             ("Продаж", str(len(mine)))]
+    st.html(ui.hero(record["completion"], threshold, record["fact"], record["plan"], record["period_plan"], facts))
 
-    if record["quarter"] is not None:
-        weekly = record["quarter"] * float(cfg.get("weekly_workdays", 5)) / quarter_days
-        last_card = ui.kpi("Статус", ui.status(record["completion"], threshold),
-                           f"план на квартал {ui.num(record['quarter'])}, на неделю {ui.num(weekly)} баллов")
-    else:
-        last_card = ui.kpi("Статус", ui.status(None, threshold), "сотрудника нет в книге плана")
-    st.html(kpi_cards(record["fact"], len(mine), record["plan"], record["period_plan"], record["completion"], last_card,
-                      "сотрудника нет в книге плана" if not plan.empty else "загрузите книгу квартального плана"))
+    left, right = st.columns([1.3, 1], gap="medium")
+    with left.container(key="card_person_weeks"):
+        st.html(ui.heading(f"Накопленные баллы {step_name}", period_label)
+                + ui.legend([("line", ui.ACCENT, "Факт"), ("dash", ui.PLAN_LINE, "План")]))
+        show_chart(ui.timeline_chart(timeline_rows(mine, record["period_plan"], start_date, end_date)))
+    with right.container(key="card_person_products"):
+        st.html(ui.heading("Баллы по продуктам", period_title))
+        if mine.empty:
+            st.html(ui.note("За выбранный период продаж нет."))
+        else:
+            show_chart(ui.product_bars([(product_name(k), p, n) for k, p, n in products_of(mine)]))
 
-    if period_kind != WEEK:
-        st.html(ui.panel(
-            ui.heading("По неделям", "баллы"),
-            ui.weeks_chart(week_rows(mine, record["quarter"], start_date, end_date), threshold)))
-    if mine.empty:
-        st.html(ui.panel(ui.note("За выбранный период у сотрудника нет продаж.")))
-    else:
-        st.html(ui.panel(ui.heading("За что начислены баллы"), product_table(mine)))
-        st.html(ui.panel(ui.heading("Продажи"), ui.table(
-            [("Дата", ""), ("Продукт", ""), ("Баллы", "n"), ("Файл", "")],
-            [[f"{row['Дата']:%d.%m.%Y}", product_cell(row["Продукт"]), ui.num(row["Баллы KPI"]),
-              f"<small>{ui.esc(row['Файл источника'])}</small>"] for _, row in mine.sort_values("Дата").iterrows()])))
+    with st.container(key="card_person_sales"):
+        st.html(ui.heading("Продажи", ui.plural(len(mine), "запись", "записи", "записей")))
+        if mine.empty:
+            st.html(ui.note("За выбранный период у сотрудника нет продаж."))
+        else:
+            st.html(ui.table(
+                [("Дата", ""), ("Продукт", ""), ("Баллы", "n"), ("Файл", "")],
+                [[f"{row['Дата']:%d.%m.%Y}", ui.esc(product_name(row["Продукт"])),
+                  ui.num(row["Баллы KPI"]) if row["Баллы KPI"] else '<span class="zero">0</span>',
+                  f"<small>{ui.esc(row['Файл источника'])}</small>"]
+                 for _, row in mine.sort_values("Дата", ascending=False).iterrows()], dense=True))
 
 # ---------------------------------------------------------------- Расшифровка
-with detail_tab:
-    heading = ui.heading("Баллы по сотрудникам и продуктам", period_label)
+elif page_name == "Расшифровка баллов":
+    st.html(ui.page(eyebrow, "Расшифровка баллов", "по сотрудникам и продуктам"))
+    issues_notice()
     if view.empty:
-        st.html(ui.panel(heading, ui.note("За выбранный период продаж не найдено.")))
+        st.html(ui.card(ui.note("За выбранный период продаж не найдено.")))
     else:
         products = [key for key in cfg.get("points", {}) if key in set(view["Продукт"])]
         grouped = view.groupby(["Сотрудник ключ", "Продукт"])["Баллы KPI"].agg(["size", "sum"])
 
         def cell(count: int, points: float) -> str:
-            return f"{ui.num(points)} <small>({int(count)} шт.)</small>"
+            return f"{ui.num(points)} <small>· {int(count)}</small>"
 
         rows = []
         for key in (k for k in people_order if k in set(view["Сотрудник ключ"])):
             cells = [person_cell(key)]
             for product in products:
-                cells.append(cell(*grouped.loc[(key, product)]) if (key, product) in grouped.index else "–")
+                cells.append(cell(*grouped.loc[(key, product)]) if (key, product) in grouped.index
+                             else '<span class="zero">–</span>')
             own = view[view["Сотрудник ключ"] == key]
             rows.append(cells + [cell(len(own), own["Баллы KPI"].sum())])
         totals = [view[view["Продукт"] == product] for product in products]
-        st.html(ui.panel(heading, ui.table(
-            [("Сотрудник", "name")]
-            + [(f"{product_cell(p)}<small>× {ui.num(cfg['points'][p])} за продажу</small>", "n") for p in products]
-            + [("Всего", "n")],
-            rows,
-            ["Всего"] + [cell(len(t), t["Баллы KPI"].sum()) for t in totals] + [cell(len(view), total_fact)]),
-            ui.note("Под названием продукта указано, сколько баллов даёт одна продажа. В скобках — число продаж.")))
+        st.html(ui.card(
+            ui.table(
+                [("Сотрудник", "name")]
+                + [(f"{ui.esc(product_name(p))}<small>× {ui.num(cfg['points'][p])} за продажу</small>", "n") for p in products]
+                + [("Всего", "n")],
+                rows,
+                ["Всего"] + [cell(len(t), t["Баллы KPI"].sum()) for t in totals] + [cell(len(view), total_fact)],
+                dense=True),
+            '<div style="height:12px"></div>',
+            ui.note("В ячейке: баллы · число продаж. Под названием продукта — сколько баллов даёт одна продажа.")))
         zero = [product_name(p) for p in products if not float(cfg["points"][p])]
         if zero:
-            st.html(ui.warning(f"Норматив пока не утверждён, баллы не начисляются: {', '.join(zero)}. "
-                               "Задать его можно в config.json."))
+            st.html(ui.notice(f"Норматив пока не утверждён, баллы не начисляются: {', '.join(zero)}. "
+                              "Задать его можно в config.json."))
 
 # ---------------------------------------------------------------- Проверка файлов
-with files_tab:
+else:
+    st.html(ui.page(eyebrow, "Проверка файлов",
+                    ui.plural(len(file_rows) + (1 if plan_file else 0), "файл", "файла", "файлов")))
+    loaded: dict[str, int] = {}
+    for item in file_rows:
+        if item["product"]:
+            loaded[item["product"]] = loaded.get(item["product"], 0) + len(item["frame"])
+    status_rows = [[ui.esc(product_name(key)),
+                    ui.plural(loaded[key], "продажа", "продажи", "продаж") if key in loaded else '<span class="mute">не загружен</span>',
+                    norm_text(key)] for key in cfg.get("points", {})]
+    status_rows.append(["Квартальный план",
+                        ui.plural(len(plan), "сотрудник", "сотрудника", "сотрудников") if not plan.empty
+                        else '<span class="mute">не загружен</span>', ""])
+    st.html(ui.card(ui.heading("Что загружено"),
+                    ui.table([("Данные", ""), ("Принято", ""), ("Баллов за продажу", "n")], status_rows, dense=True)))
+
     rows, outside_total = [], 0
     for item in file_rows:
         frame = item["frame"]
@@ -473,12 +487,13 @@ with files_tab:
             dates = f"{days.min():%d.%m.%Y} – {days.max():%d.%m.%Y}" if days.min() != days.max() else f"{days.min():%d.%m.%Y}"
             outside = int((~days.between(quarter_start, quarter_end)).sum())
         outside_total += outside
-        rows.append([ui.esc(item["name"]), product_cell(item["product"]) if item["product"] else "не определён",
-                     str(len(frame)), dates, f'<span class="bad-text">{outside}</span>' if outside else "0"])
-    st.html(ui.panel(ui.heading("Загруженные выгрузки"), ui.table(
-        [("Файл", "name"), ("Продукт", ""), ("Принято строк", "n"), ("Даты продаж", ""), ("Вне квартала", "n")], rows)))
+        rows.append([ui.esc(item["name"]), ui.esc(product_name(item["product"])) if item["product"] else "не определён",
+                     str(len(frame)), dates, f'<span class="bad">{outside}</span>' if outside else "0"])
+    st.html(ui.card(ui.heading("Выгрузки"), ui.table(
+        [("Файл", "name"), ("Продукт", ""), ("Строк принято", "n"), ("Даты продаж", ""), ("Вне квартала", "n")],
+        rows, dense=True)))
     if outside_total:
-        st.html(ui.warning(
+        st.html(ui.notice(
             f"Вне квартала {quarter_start:%d.%m.%Y} – {quarter_end:%d.%m.%Y}: "
             f"{ui.plural(outside_total, 'продажа', 'продажи', 'продаж')}. В квартальный итог они не входят."))
-    st.html(ui.panel(ui.heading("Замечания"), issues_html()))
+    st.html(ui.card(ui.heading("Замечания"), issues_table()))
