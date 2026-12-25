@@ -14,6 +14,7 @@ import streamlit as st
 
 from analytics import (_column_type, _find_header, compare_plan, identify_product, normalize,
                        parse_plan_workbook, parse_sales_workbook)
+from excel_export import export_report
 from report_store import default_db_path, list_reports, load_report, save_report
 import ui
 
@@ -503,6 +504,21 @@ def issues_notice() -> None:
         st.html(ui.notice(f"{ui.plural(len(errors), 'замечание', 'замечания', 'замечаний')} к загруженным файлам — "
                           "см. раздел «Проверка файлов»."))
 
+
+if page_name in ("Команда", "Сотрудник", "Расшифровка баллов", "Архив отчётов"):
+    workbook = export_report(
+        title=saved_snapshot["title"] if saved_snapshot else period_title,
+        period=period_label, as_of=today, people_rows=people_rows, people=people,
+        view=view, plan=plan[plan["Сотрудник ключ"].isin(selected_keys)] if not plan.empty else plan,
+        products=[(product_name(key), points, count) for key, points, count in products_of(view)],
+        timeline=timeline_rows(view, total_period_plan if has_plan else None, start_date, end_date),
+        issues=issues, total_fact=total_fact, total_plan=total_plan, period_plan=total_period_plan,
+    )
+    st.download_button(
+        "Скачать отчёт в Excel", workbook, file_name=f"KPI_{start_date}_{end_date}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        help="Сводка, диаграммы и данные за выбранный период и сотрудников.",
+    )
 
 if not saved_snapshot:
     with st.expander("Сохранить текущий отчёт в архив"):

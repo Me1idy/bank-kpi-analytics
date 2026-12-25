@@ -22,6 +22,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as local_socket:
 
 local_url = f"http://127.0.0.1:{local_port}"
 sys.argv = ["streamlit", "run", str(app), "--server.address=127.0.0.1",
+            "--global.developmentMode=false",
             f"--server.port={local_port}",
             "--server.headless=true", "--server.enableCORS=true",
             "--server.enableXsrfProtection=true", "--server.fileWatcherType=none",

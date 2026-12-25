@@ -22,7 +22,7 @@ if not exist wheelhouse\ (
 )
 python -m pip install --no-index --find-links "%~dp0wheelhouse" -r requirements.txt
 if errorlevel 1 goto failed
-pyinstaller --noconfirm --clean --onefile --name BankKPI --add-data "app.py;." --add-data "analytics.py;." --add-data "ui.py;." --add-data "report_store.py;." --add-data "static;static" --collect-all streamlit --collect-all pandas --collect-all openpyxl --collect-all altair run.py
+pyinstaller --noconfirm --clean --onefile --name BankKPI --add-data "app.py;." --add-data "analytics.py;." --add-data "ui.py;." --add-data "report_store.py;." --add-data "excel_export.py;." --add-data "static;static" --collect-all streamlit --collect-all pandas --collect-all openpyxl --collect-all altair --collect-all pyarrow --exclude-module pandas.tests --exclude-module pyarrow.tests run.py
 if errorlevel 1 goto failed
 copy /Y config.json dist\config.json
 if errorlevel 1 goto failed
